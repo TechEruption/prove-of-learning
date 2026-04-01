@@ -11,7 +11,7 @@ class Settings:
     # Database
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL",
-        "postgresql://user:password@localhost:5432/pol_db"
+        "sqlite:///./pol_db.sqlite"
     )
 
     # Auth

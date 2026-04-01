@@ -1,13 +1,9 @@
-"""
-Authentication routes - /register, /login, /me
-"""
 from datetime import datetime, timedelta
-from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Annotated, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Header
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
 from jose import JWTError, jwt
-from fastapi.security import HTTPBearer, HTTPAuthCredentials
 from database import get_db
 from models.user import User
 from schemas.user import UserRegister, UserLogin, UserResponse, TokenResponse
@@ -17,9 +13,6 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-# HTTP Bearer scheme for token validation
-security = HTTPBearer()
 
 
 def hash_password(password: str) -> str:
@@ -45,24 +38,30 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
 
 
 def get_current_user(
-    credentials: Annotated[HTTPAuthCredentials, Depends(security)],
-    db: Annotated[Session, Depends(get_db)]
+    db: Annotated[Session, Depends(get_db)],
+    authorization: Annotated[Optional[str], Header()] = None
 ) -> User:
     """
-    Dependency to extract and verify the current user from JWT token.
+    Dependency to extract and verify the current user from JWT token in Authorization header.
+    Expects: Authorization: Bearer <token>
     """
     credential_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    
+    # Extract token from Authorization header
+    if not authorization or not authorization.startswith("Bearer "):
+        raise credential_exception
+    
     try:
-        token = credentials.credentials
+        token = authorization.split(" ")[1]
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         user_id: int = payload.get("sub")
         if user_id is None:
             raise credential_exception
-    except JWTError:
+    except (JWTError, IndexError, Exception):
         raise credential_exception
 
     user = db.query(User).filter(User.id == user_id).first()
@@ -115,10 +114,10 @@ def login(user_data: UserLogin, db: Session = Depends(get_db)):
             detail="Invalid credentials"
         )
 
-    # Create access token
+    # Create access token - convert user.id to string for JWT
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.id},
+        data={"sub": str(user.id)},  # Convert to string
         expires_delta=access_token_expires
     )
     return {
@@ -130,11 +129,48 @@ def login(user_data: UserLogin, db: Session = Depends(get_db)):
 
 @router.get("/me", response_model=UserResponse)
 def get_current_user_profile(
-    current_user: Annotated[User, Depends(get_current_user)]
+    authorization: Annotated[str, Header()],
+    db: Annotated[Session, Depends(get_db)]
 ):
     """
     Get current user profile.
-    
+
     Requires Authorization header with Bearer token.
     """
-    return current_user
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authorization header format"
+        )
+    
+    try:
+        token = authorization.split(" ")[1]
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        user_id: int = int(payload.get("sub"))  # Convert string back to int
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Could not validate credentials"
+            )
+    except (JWTError, IndexError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token"
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found"
+        )
+    return user
+
+
+@router.get("/debug-headers")
+def debug_headers(authorization: Annotated[Optional[str], Header()] = None):
+    """Debug endpoint to see headers."""
+    return {
+        "authorization_header": authorization,
+        "header_received": authorization is not None
+    }

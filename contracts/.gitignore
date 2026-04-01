@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.local
+dist/
+build/
+artifacts/
+cache/
+.DS_Store
+*.log
+.env
+__pycache__/
+*.sqlite
+node_modules/
